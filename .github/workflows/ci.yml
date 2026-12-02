@@ -202,7 +202,7 @@ jobs:
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v2.6.5
+          cosign-release: v3.1.6
 
       - name: Generate an ephemeral signing key
         id: key
@@ -239,3 +239,9 @@ jobs:
           actual=$(docker buildx imagetools inspect localhost:5000/fixture:latest --format '{{json .Manifest.Digest}}')
           test "$actual" = "\"$EXPECTED_DIGEST\""
           cosign verify --insecure-ignore-tlog=true --key "$RUNNER_TEMP/fixture.pub" localhost:5000/fixture:latest
+          cosign download attestation --predicate-type https://sigstore.dev/cosign/sign/v1 "localhost:5000/fixture@$EXPECTED_DIGEST" |
+            jq -es 'length == 1 and (.[0].mediaType | startswith("application/vnd.dev.sigstore.bundle."))'
+          if cosign verify --key "$RUNNER_TEMP/fixture.pub" "localhost:5000/fixture@$EXPECTED_DIGEST"; then
+            echo 'Expected verification to reject the bundle without a transparency-log entry' >&2
+            exit 1
+          fi

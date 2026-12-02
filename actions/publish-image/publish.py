@@ -39,19 +39,21 @@ def publish(image, promote, require_head, repository, branch, transparency_log=T
     digest = digests.pop()
     name = image.rsplit(":", 1)[0]
     reference = f"{name}@{digest}"
-    for attempt in range(3):
-        try:
-            command([
-                "cosign", "sign", "--yes", "--recursive",
-                f"--tlog-upload={'true' if transparency_log else 'false'}",
-                "--key", "env://COSIGN_PRIVATE_KEY", reference,
-            ])
-            break
-        except subprocess.CalledProcessError:
-            if attempt == 2:
-                raise
-            time.sleep((attempt + 1) * 10)
     with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as directory:
+        sign = ["cosign", "sign", "--yes", "--recursive", "--key", "env://COSIGN_PRIVATE_KEY"]
+        if not transparency_log:
+            config = str(Path(directory) / "signing-config.json")
+            command(["cosign", "signing-config", "create", "--out", config])
+            sign.extend(["--signing-config", config])
+        sign.append(reference)
+        for attempt in range(3):
+            try:
+                command(sign)
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 2:
+                    raise
+                time.sleep((attempt + 1) * 10)
         public_key = Path(directory) / "cosign.pub"
         public_key.write_text(command(["cosign", "public-key", "--key", "env://COSIGN_PRIVATE_KEY"]))
         verify = ["cosign", "verify", "--key", str(public_key), reference]
