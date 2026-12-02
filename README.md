@@ -119,8 +119,8 @@ concurrency. Pass the `image` tag, existing
 build with `--pull` and a `GIT_COMMIT` build argument from the checked-out commit.
 GHCR login uses the caller token and actor; other registries require caller-owned
 authentication. Omit `build-context` to publish an already built and authenticated
-image. The action keeps cosign v2.6.5 signatures compatible with
-existing key-based verifiers. A failed push, signature, verification or branch
+image. The action publishes Sigstore bundles with Cosign 3.1.6 and uses the
+caller's existing signing key. A failed push, signature, verification or branch
 lookup cannot promote `latest`. Use `promote-latest: "false"` for release-only
 tags; `require-current-head: "false"` supports an explicitly different caller
 promotion policy.

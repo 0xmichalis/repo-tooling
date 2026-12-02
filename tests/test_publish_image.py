@@ -95,11 +95,24 @@ class PublishTests(unittest.TestCase):
     def test_transparency_log_is_required_by_default_and_optional_for_offline_registries(self):
         for required in [True, False]:
             with self.subTest(required=required), patch.object(publish, "command", side_effect=self.outputs) as command:
-                publish.publish("localhost:5000/app:test", False, True, "owner/app", "main", required)
-                sign = next(call.args[0] for call in command.call_args_list if call.args[0][:2] == ["cosign", "sign"])
-                verify = next(call.args[0] for call in command.call_args_list if call.args[0][:2] == ["cosign", "verify"])
-                self.assertIn(f"--tlog-upload={'true' if required else 'false'}", sign)
-                self.assertEqual("--insecure-ignore-tlog=true" in verify, not required)
+                image = "localhost:5000/app"
+                if required:
+                    publish.publish(f"{image}:test", False, True, "owner/app", "main")
+                else:
+                    publish.publish(f"{image}:test", False, True, "owner/app", "main", transparency_log=False)
+                commands = [call.args[0] for call in command.call_args_list]
+                sign = ["cosign", "sign", "--yes", "--recursive", "--key", "env://COSIGN_PRIVATE_KEY"]
+                verify = next(args for args in commands if args[:2] == ["cosign", "verify"])
+                configs = [args for args in commands if args[:2] == ["cosign", "signing-config"]]
+                if required:
+                    self.assertEqual(configs, [])
+                    self.assertEqual(verify[4:], [f"{image}@{DIGEST}"])
+                else:
+                    self.assertEqual(len(configs), 1)
+                    self.assertEqual(configs[0][2:-1], ["create", "--out"])
+                    sign.extend(["--signing-config", configs[0][-1]])
+                    self.assertEqual(verify[4:], [f"{image}@{DIGEST}", "--insecure-ignore-tlog=true"])
+                self.assertIn([*sign, f"{image}@{DIGEST}"], commands)
 
 
 if __name__ == "__main__":
