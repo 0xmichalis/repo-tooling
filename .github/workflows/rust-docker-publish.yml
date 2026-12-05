@@ -68,7 +68,7 @@ jobs:
 
       # Image latest follows the default branch head, including matching tag builds.
       - name: Build and publish signed image
-        uses: 0xmichalis/repo-tooling/actions/publish-image@c42921b62baa9cdf1fe0bacb88b17a2b74c03bd6
+        uses: 0xmichalis/repo-tooling/actions/publish-image@bf2a1994cc347fc6924877153dd3c26df5db9893
         with:
           image: ${{ env.IMAGE_TAG }}
           build-context: .
