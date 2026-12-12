@@ -44,7 +44,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: 0xmichalis/repo-tooling/actions/setup-node@bf2a1994cc347fc6924877153dd3c26df5db9893
+      - uses: 0xmichalis/repo-tooling/actions/setup-node@f63c7362ae240ba273adb11b32d114dff2de7f10
         with:
           node-version: ${{ inputs.node-version }}
           working-directory: ${{ inputs.working-directory }}
