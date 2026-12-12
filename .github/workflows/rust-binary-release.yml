@@ -87,7 +87,7 @@ jobs:
       # cross supplies the C compiler and cmake needed by musl TLS dependencies.
       - name: Install cross
         if: matrix.builder == 'cross'
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cross
 
@@ -100,7 +100,7 @@ jobs:
 
       - name: Package binary and checksum
         id: package
-        uses: 0xmichalis/repo-tooling/actions/package-rust-binary@bf2a1994cc347fc6924877153dd3c26df5db9893
+        uses: 0xmichalis/repo-tooling/actions/package-rust-binary@f63c7362ae240ba273adb11b32d114dff2de7f10
         with:
           binary: ${{ inputs.binary }}
           tag: ${{ inputs.tag }}
