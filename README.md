@@ -112,14 +112,14 @@ for Rust version parity, `require-cargo-version: true`.
 
 ```yaml
 publish:
-  if: github.ref == 'refs/heads/main'
+  if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
   needs: [test]
   permissions:
     contents: read
     packages: write
   uses: 0xmichalis/repo-tooling/.github/workflows/docker-image.yml@PINNED_COMMIT
   with:
-    image: ghcr.io/${{ github.repository_owner }}/service
+    image: ghcr.io/acme/service # Use your lowercase GHCR owner and package.
     smoke-script: tests/container.sh
   secrets:
     signing-key: ${{ secrets.COSIGN_PRIVATE_KEY }}
@@ -138,8 +138,9 @@ free of secrets.
 The `image` and `digest` outputs are available after successful registry
 verification. A signed version or commit tag can exist if later verification
 fails, but it does not become `latest` through this workflow. Promotion is
-serialized and checks that the verified revision is still the default branch
-head. Set `promote-latest: false` for release-only tags. The legacy workflows
+serialized and checks the live default branch head before and after updating
+`latest`. The head check and registry write are not atomic; the job reports a
+failure if it sees the branch move during promotion. Set `promote-latest: false` for release-only tags. The legacy workflows
 remain available for callers that require separate scan, registry, manifest,
 platform, or tag policies.
 

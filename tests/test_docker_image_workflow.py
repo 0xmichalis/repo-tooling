@@ -44,7 +44,13 @@ fi
 ''')
         self.helper("gh", '''#!/usr/bin/env bash
 printf 'gh %s\n' "$*" >> "$TRACE"
-printf '%s\n' "$CURRENT_COMMIT"
+if [[ $2 == "repos/$GITHUB_REPOSITORY" ]]; then
+  printf '%s\n' "$LIVE_BRANCH"
+elif grep -q 'imagetools create' "$TRACE"; then
+  printf '%s\n' "${POST_WRITE_COMMIT:-$CURRENT_COMMIT}"
+else
+  printf '%s\n' "$CURRENT_COMMIT"
+fi
 ''')
         self.helper("cosign", '''#!/usr/bin/env bash
 printf 'cosign %s\n' "$*" >> "$TRACE"
@@ -82,7 +88,7 @@ printf 'smoke %s\n' "$*" >> "$TRACE"
                         RELEASE_TAG="", REQUIRE_CARGO_VERSION="false", COMMIT=self.commit,
                         DIGEST=DIGEST, EXPECTED_SHA256=hashlib.sha256(archive.read_bytes()).hexdigest(),
                         EXPECTED_ID=IMAGE_ID, ACTUAL_ID=IMAGE_ID, ACTUAL_COMMIT=self.commit,
-                        CURRENT_COMMIT=self.commit, READBACK_DIGEST=DIGEST, PUBLIC_KEY="cosign.pub",
+                        CURRENT_COMMIT=self.commit, LIVE_BRANCH="main", READBACK_DIGEST=DIGEST, PUBLIC_KEY="cosign.pub",
                         SMOKE_SCRIPT="bin/smoke", SMOKE_VALID="yes", SIGNATURE_VALID="yes")
 
     def git(self, *args):
@@ -127,6 +133,12 @@ printf 'smoke %s\n' "$*" >> "$TRACE"
                          dict(UPSTREAM_SHA=self.other), dict(UPSTREAM_BRANCH="side")):
             self.invoke(step, ok=False, **(event | override))
 
+    def test_save_rejects_an_image_replaced_by_smoke(self):
+        self.invoke("Record the built image ID")
+        self.assertEqual(self.output.read_text(), f"image_id={IMAGE_ID}\n")
+        trace = self.invoke("Save the tested image", ok=False, ACTUAL_ID="sha256:" + "0" * 64)
+        self.assertNotIn("docker save", trace)
+
     def test_archive_has_to_be_the_same_image_and_revision(self):
         step = "Verify the archive and loaded image"
         self.assertIn("docker load", self.invoke(step))
@@ -139,7 +151,7 @@ printf 'smoke %s\n' "$*" >> "$TRACE"
         trace = self.invoke(step)
         self.assertLess(trace.index("cosign verify"), trace.index("docker pull"))
         self.assertLess(trace.index("docker pull"), trace.index("smoke"))
-        self.assertEqual(self.output.read_text(), f"digest={DIGEST}\n")
+        self.assertEqual(self.output.read_text(), f"image={self.env['IMAGE']}\ndigest={DIGEST}\n")
         self.assertNotIn("docker pull", self.invoke(step, ok=False, SIGNATURE_VALID="no"))
         self.invoke(step, ok=False, SMOKE_VALID="no")
         self.assertEqual(self.output.read_text(), "")
@@ -149,6 +161,9 @@ printf 'smoke %s\n' "$*" >> "$TRACE"
     def test_latest_guard_and_digest_readback(self):
         step = "Promote only the verified current default branch digest"
         self.assertIn("imagetools create", self.invoke(step))
+        trace = self.invoke(step, LIVE_BRANCH="release/stable")
+        self.assertEqual(trace.count("git/ref/heads/release%2Fstable"), 2)
+        self.assertIn("imagetools create", self.invoke(step, ok=False, POST_WRITE_COMMIT=self.other))
         self.assertNotIn("imagetools create", self.invoke(step, CURRENT_COMMIT=self.other))
         self.assertNotIn("imagetools create", self.invoke(step, ok=False, CURRENT_COMMIT="invalid"))
         self.invoke(step, ok=False, READBACK_DIGEST="sha256:" + "0" * 64)

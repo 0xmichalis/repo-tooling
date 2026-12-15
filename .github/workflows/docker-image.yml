@@ -47,7 +47,7 @@ on:
     outputs:
       image:
         description: Commit or release image tag.
-        value: ${{ jobs.build.outputs.image }}
+        value: ${{ jobs.verify.outputs.image }}
       digest:
         description: Published image digest that passed registry verification.
         value: ${{ jobs.verify.outputs.digest }}
@@ -150,6 +150,15 @@ jobs:
             GIT_COMMIT=${{ steps.source.outputs.commit }}
           cache-from: type=gha,scope=${{ steps.source.outputs.cache_scope }}
           cache-to: ${{ inputs.release-tag == '' && format('type=gha,scope={0},mode=max,ignore-error=true', steps.source.outputs.cache_scope) || '' }}
+      - name: Record the built image ID
+        id: built
+        shell: bash
+        env:
+          IMAGE: ${{ steps.source.outputs.image }}
+        run: |
+          image_id=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'image_id=%s\n' "$image_id" >> "$GITHUB_OUTPUT"
       - name: Smoke-test the built image
         if: inputs.smoke-script != ''
         shell: bash
@@ -164,12 +173,14 @@ jobs:
         shell: bash
         env:
           IMAGE: ${{ steps.source.outputs.image }}
+          EXPECTED_ID: ${{ steps.built.outputs.image_id }}
         run: |
+          [[ "$EXPECTED_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image_id=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+          [[ "$image_id" == "$EXPECTED_ID" ]]
           archive="$RUNNER_TEMP/tested-image.tar"
           docker save --output "$archive" "$IMAGE"
           checksum=$(sha256sum "$archive")
-          image_id=$(docker image inspect --format '{{.Id}}' "$IMAGE")
-          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf 'sha256=%s\nimage_id=%s\n' "${checksum%% *}" "$image_id" >> "$GITHUB_OUTPUT"
       - name: Carry the tested image to the signing job
         id: upload
@@ -244,6 +255,7 @@ jobs:
       contents: read
       packages: read
     outputs:
+      image: ${{ steps.registry.outputs.image }}
       digest: ${{ steps.registry.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -261,6 +273,7 @@ jobs:
           DIGEST: ${{ needs.publish.outputs.digest }}
           COMMIT: ${{ needs.build.outputs.commit }}
           PUBLIC_KEY: ${{ inputs.public-key }}
+          IMAGE: ${{ needs.build.outputs.image }}
         run: |
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           reference="$IMAGE_REPO@$DIGEST"
@@ -275,7 +288,7 @@ jobs:
             [[ "$smoke" == "$GITHUB_WORKSPACE/"* && -f "$smoke" ]]
             bash -- "$smoke" "$reference"
           fi
-          printf 'digest=%s\n' "$DIGEST" >> "$GITHUB_OUTPUT"
+          printf 'image=%s\ndigest=%s\n' "$IMAGE" "$DIGEST" >> "$GITHUB_OUTPUT"
           printf 'Verified service image %s\n' "$reference" >> "$GITHUB_STEP_SUMMARY"
 
   promote:
@@ -300,8 +313,14 @@ jobs:
         run: |
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          branch=$(jq -rn --arg name "$DEFAULT_BRANCH" '$name | @uri')
-          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha)
+          current_default_head() {
+            local branch
+            branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch) || return 1
+            [[ -n "$branch" && "$branch" != null ]] || return 1
+            branch=$(jq -rn --arg name "$branch" '$name | @uri') || return 1
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha
+          }
+          current=$(current_default_head)
           [[ "$current" =~ ^[0-9a-f]{40}$ ]]
           if [[ "$current" != "$COMMIT" ]]; then
             echo '::notice::The default branch has moved; leaving latest unchanged.'
@@ -310,4 +329,8 @@ jobs:
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE_REPO:latest" "$IMAGE_REPO@$DIGEST"
           published=$(docker buildx imagetools inspect "$IMAGE_REPO:latest" --format '{{json .Manifest.Digest}}' | jq -er .)
           [[ "$published" == "$DIGEST" ]]
+          if [[ $(current_default_head) != "$COMMIT" ]]; then
+            echo '::error::The default branch changed during promotion; a new verified build must supersede this digest.'
+            exit 1
+          fi
           printf 'Promoted verified image %s@%s\n' "$IMAGE_REPO" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
