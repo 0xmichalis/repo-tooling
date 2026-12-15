@@ -1,0 +1,336 @@
+name: Build, verify and publish one Docker image
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Untagged GHCR image repository.
+        required: true
+        type: string
+      context:
+        description: Local Docker build context in the caller repository.
+        default: .
+        type: string
+      dockerfile:
+        description: Optional Dockerfile path; empty uses the build context default.
+        default: ''
+        type: string
+      build-args:
+        description: Optional non-secret Docker build arguments, one per line.
+        default: ''
+        type: string
+      release-tag:
+        description: Optional OCI version tag pointing into default branch history.
+        default: ''
+        type: string
+      require-cargo-version:
+        description: Require a versioned image tag to match the root Cargo package version.
+        default: false
+        type: boolean
+      smoke-script:
+        description: Optional caller-relative Bash script that receives a local image reference.
+        default: ''
+        type: string
+      public-key:
+        description: Caller-relative Cosign public key for independent registry verification.
+        default: cosign.pub
+        type: string
+      promote-latest:
+        description: Move latest only after verification and only for the current default branch head.
+        default: true
+        type: boolean
+    secrets:
+      signing-key:
+        required: true
+      signing-password:
+        required: true
+    outputs:
+      image:
+        description: Commit or release image tag.
+        value: ${{ jobs.verify.outputs.image }}
+      digest:
+        description: Published image digest that passed registry verification.
+        value: ${{ jobs.verify.outputs.digest }}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_REPO: ${{ inputs.image }}
+  SMOKE_SCRIPT: ${{ inputs.smoke-script }}
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+jobs:
+  build:
+    name: Build and test serve image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      image: ${{ steps.source.outputs.image }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      archive_sha256: ${{ steps.archive.outputs.sha256 }}
+      image_id: ${{ steps.archive.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release-tag != '' && github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.release-tag) || github.sha }}
+          persist-credentials: false
+          fetch-depth: ${{ inputs.release-tag != '' && '0' || '1' }}
+      - name: Require an approved source ref
+        id: source
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+          REQUIRE_CARGO_VERSION: ${{ inputs.require-cargo-version }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
+          UPSTREAM_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          UPSTREAM_SHA: ${{ github.event.workflow_run.head_sha }}
+          UPSTREAM_RESULT: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          [[ "$IMAGE_REPO" =~ ^ghcr\.io/[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)+$ ]]
+          [[ "$IMAGE_REPO" == "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/"* ]]
+          [[ -n "$DEFAULT_BRANCH" ]]
+          commit=$(git rev-parse HEAD)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -z "$RELEASE_TAG" ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" && "$commit" == "$GITHUB_SHA" ]]
+            case "$GITHUB_EVENT_NAME" in
+              push|schedule|workflow_dispatch) ;;
+              workflow_run)
+                [[ "$UPSTREAM_EVENT" == push && "$UPSTREAM_BRANCH" == "$DEFAULT_BRANCH" ]]
+                [[ "$UPSTREAM_RESULT" == success && "$UPSTREAM_SHA" == "$commit" ]]
+                ;;
+              *) exit 1 ;;
+            esac
+            tag="sha-$commit"
+          else
+            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]
+            case "$GITHUB_EVENT_NAME" in
+              push)
+                [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]]
+                [[ "$commit" == "$(git rev-parse "$GITHUB_SHA^{commit}")" ]]
+                ;;
+              workflow_dispatch) [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] ;;
+              *) exit 1 ;;
+            esac
+            git merge-base --is-ancestor "$commit" "refs/remotes/origin/$DEFAULT_BRANCH"
+            if [[ "$REQUIRE_CARGO_VERSION" == true ]]; then
+              python3 - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+          if os.environ["RELEASE_TAG"] != f"v{version}":
+              raise SystemExit("Release tag does not match the root Cargo package version")
+          PY
+            fi
+            tag="$RELEASE_TAG"
+          fi
+          image="$IMAGE_REPO:$tag"
+          key=$(printf '%s' "$IMAGE_REPO" | sha256sum)
+          artifact=$(printf '%s' "$image" | sha256sum)
+          printf 'commit=%s\nimage=%s\ncache_scope=%s\nartifact_name=%s\n' \
+            "$commit" "$image" "${key%% *}" "docker-tested-image-${artifact%% *}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build once
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          pull: true
+          push: false
+          tags: ${{ steps.source.outputs.image }}
+          labels: org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+          build-args: |
+            ${{ inputs.build-args }}
+            GIT_COMMIT=${{ steps.source.outputs.commit }}
+          cache-from: type=gha,scope=${{ steps.source.outputs.cache_scope }}
+          cache-to: ${{ inputs.release-tag == '' && format('type=gha,scope={0},mode=max,ignore-error=true', steps.source.outputs.cache_scope) || '' }}
+      - name: Record the built image ID
+        id: built
+        shell: bash
+        env:
+          IMAGE: ${{ steps.source.outputs.image }}
+        run: |
+          image_id=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'image_id=%s\n' "$image_id" >> "$GITHUB_OUTPUT"
+      - name: Smoke-test the built image
+        if: inputs.smoke-script != ''
+        shell: bash
+        env:
+          IMAGE: ${{ steps.source.outputs.image }}
+        run: |
+          smoke=$(realpath -- "$SMOKE_SCRIPT")
+          [[ "$smoke" == "$GITHUB_WORKSPACE/"* && -f "$smoke" ]]
+          bash -- "$smoke" "$IMAGE"
+      - name: Save the tested image
+        id: archive
+        shell: bash
+        env:
+          IMAGE: ${{ steps.source.outputs.image }}
+          EXPECTED_ID: ${{ steps.built.outputs.image_id }}
+        run: |
+          [[ "$EXPECTED_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image_id=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+          [[ "$image_id" == "$EXPECTED_ID" ]]
+          archive="$RUNNER_TEMP/tested-image.tar"
+          docker save --output "$archive" "$IMAGE"
+          checksum=$(sha256sum "$archive")
+          printf 'sha256=%s\nimage_id=%s\n' "${checksum%% *}" "$image_id" >> "$GITHUB_OUTPUT"
+      - name: Carry the tested image to the signing job
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.source.outputs.artifact_name }}
+          path: ${{ runner.temp }}/tested-image.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    name: Sign and publish the tested image
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: image-publish-${{ needs.build.outputs.image }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.sign.outputs.digest }}
+    steps:
+      - name: Require the tested artifact ID
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/tested-image
+      - name: Verify the archive and loaded image
+        shell: bash
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+          EXPECTED_ID: ${{ needs.build.outputs.image_id }}
+        run: |
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$EXPECTED_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          archive="$RUNNER_TEMP/tested-image/tested-image.tar"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$archive" | sha256sum --check --status
+          docker load --input "$archive"
+          [[ $(docker image inspect --format '{{.Id}}' "$IMAGE") == "$EXPECTED_ID" ]]
+          [[ $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE") == "$COMMIT" ]]
+      - name: Log in to GHCR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Push and sign without rebuilding
+        id: sign
+        uses: 0xmichalis/repo-tooling/actions/publish-image@b21fc7dba0100ecf0364e4ed21611e8b96bb0d8c
+        with:
+          image: ${{ needs.build.outputs.image }}
+          signing-key: ${{ secrets.signing-key }}
+          signing-password: ${{ secrets.signing-password }}
+          token: ${{ github.token }}
+          promote-latest: 'false'
+
+  verify:
+    name: Verify the published digest
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      image: ${{ steps.registry.outputs.image }}
+      digest: ${{ steps.registry.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Verify and smoke-test the exact registry digest
+        id: registry
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+          PUBLIC_KEY: ${{ inputs.public-key }}
+          IMAGE: ${{ needs.build.outputs.image }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          reference="$IMAGE_REPO@$DIGEST"
+          key=$(realpath -- "$PUBLIC_KEY")
+          [[ "$key" == "$GITHUB_WORKSPACE/"* && -f "$key" ]]
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          cosign verify --key "$key" "$reference" >/dev/null
+          docker pull "$reference"
+          [[ $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$reference") == "$COMMIT" ]]
+          if [[ -n "$SMOKE_SCRIPT" ]]; then
+            smoke=$(realpath -- "$SMOKE_SCRIPT")
+            [[ "$smoke" == "$GITHUB_WORKSPACE/"* && -f "$smoke" ]]
+            bash -- "$smoke" "$reference"
+          fi
+          printf 'image=%s\ndigest=%s\n' "$IMAGE" "$DIGEST" >> "$GITHUB_OUTPUT"
+          printf 'Verified service image %s\n' "$reference" >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: Promote verified image to latest
+    if: inputs.promote-latest
+    needs: [build, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: image-latest-${{ inputs.image }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Promote only the verified current default branch digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          current_default_head() {
+            local branch
+            branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch) || return 1
+            [[ -n "$branch" && "$branch" != null ]] || return 1
+            branch=$(jq -rn --arg name "$branch" '$name | @uri') || return 1
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha
+          }
+          current=$(current_default_head)
+          [[ "$current" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$current" != "$COMMIT" ]]; then
+            echo '::notice::The default branch has moved; leaving latest unchanged.'
+            exit 0
+          fi
+          docker buildx imagetools create --prefer-index=false --tag "$IMAGE_REPO:latest" "$IMAGE_REPO@$DIGEST"
+          published=$(docker buildx imagetools inspect "$IMAGE_REPO:latest" --format '{{json .Manifest.Digest}}' | jq -er .)
+          [[ "$published" == "$DIGEST" ]]
+          if [[ $(current_default_head) != "$COMMIT" ]]; then
+            echo '::error::The default branch changed during promotion; a new verified build must supersede this digest.'
+            exit 1
+          fi
+          printf 'Promoted verified image %s@%s\n' "$IMAGE_REPO" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"

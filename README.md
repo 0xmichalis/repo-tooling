@@ -15,6 +15,7 @@ project-specific checks. Shared implementations own their tool versions.
 | `.github/workflows/markdownlint.yml` | Markdown lint with caller-selected file globs and configuration. |
 | `.github/workflows/dockerfile-lint.yml` | Hadolint checks for a caller-selected Dockerfile. |
 | `.github/workflows/rust-docker-publish.yml` | Check out, build and publish a signed Rust service image from a caller commit or validated version tag. |
+| `.github/workflows/docker-image.yml` | Build and test a default-branch image once, sign the same artifact, verify the registry digest, and safely promote it. |
 | `actions/setup-node` | Set up a caller-selected Node version and locked npm or pnpm dependencies inside a custom job. |
 | `actions/rust-audit` | Run cargo-audit and report its findings for an already checked-out working directory. |
 | `actions/publish-image` | Optionally build an image and log in to GHCR, push it, sign and verify its digest, then promote the current default branch head to `latest`. |
@@ -99,6 +100,51 @@ tables are supported. Issue bodies are bounded below GitHub's size limit, and
 the workflow log retains the full JSON audit report.
 
 ## Development and releases
+
+### Single-platform GHCR images
+
+Use `docker-image.yml` for one Linux AMD64 build per signed image. The calling
+job owns the test dependencies and triggers; do not call it from PR or feature
+branch jobs. It accepts a default-branch push, schedule, manual run, or a
+successful `workflow_run` for the same default-branch push commit. A version
+release must reference a tag in default-branch history; set `release-tag` and,
+for Rust version parity, `require-cargo-version: true`.
+
+```yaml
+publish:
+  if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+  needs: [test]
+  permissions:
+    contents: read
+    packages: write
+  uses: 0xmichalis/repo-tooling/.github/workflows/docker-image.yml@PINNED_COMMIT
+  with:
+    image: ghcr.io/acme/service # Use your lowercase GHCR owner and package.
+    smoke-script: tests/container.sh
+  secrets:
+    signing-key: ${{ secrets.COSIGN_PRIVATE_KEY }}
+    signing-password: ${{ secrets.COSIGN_PASSWORD }}
+```
+
+The optional smoke script receives the image reference once after the build and
+again after the exact signed digest is pulled in a fresh job. It must not
+rebuild, push, or deploy the image. Keep the independently trusted public
+key in the caller repository (`cosign.pub` by default, configurable via
+`public-key`). Coordinate key changes with registry consumers. The archive is
+transferred by artifact ID within the same run and is checked against the
+producer's checksum, image ID, and revision before signing. Keep build args
+free of secrets.
+
+The `image` and `digest` outputs are available after successful registry
+verification. A signed version or commit tag can exist if later verification
+fails, but it does not become `latest` through this workflow. Promotion is
+serialized and checks the live default branch head before and after updating
+`latest`. The head check and registry write are not atomic; the job reports a
+failure if it sees the branch move during promotion. Set `promote-latest: false` for release-only tags. The legacy workflows
+remain available for callers that require separate scan, registry, manifest,
+platform, or tag policies.
+
+### Specialized release workflows
 
 Rust services call `rust-docker-publish.yml` with the untagged `image` repository
 and `signing-key` / `signing-password` secrets. It owns checkout, GHCR login,
