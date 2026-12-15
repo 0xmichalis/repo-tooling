@@ -14,7 +14,6 @@ project-specific checks. Shared implementations own their tool versions.
 | `.github/workflows/node-ci.yml` | Locked pnpm install, formatting, lint, type checks, optional tests and build. |
 | `.github/workflows/markdownlint.yml` | Markdown lint with caller-selected file globs and configuration. |
 | `.github/workflows/dockerfile-lint.yml` | Hadolint checks for a caller-selected Dockerfile. |
-| `.github/workflows/rust-docker-publish.yml` | Check out, build and publish a signed Rust service image from a caller commit or validated version tag. |
 | `.github/workflows/docker-image.yml` | Build and test a default-branch image once, sign the same artifact, verify the registry digest, and safely promote it. |
 | `actions/setup-node` | Set up a caller-selected Node version and locked npm or pnpm dependencies inside a custom job. |
 | `actions/rust-audit` | Run cargo-audit and report its findings for an already checked-out working directory. |
@@ -140,23 +139,11 @@ verification. A signed version or commit tag can exist if later verification
 fails, but it does not become `latest` through this workflow. Promotion is
 serialized and checks the live default branch head before and after updating
 `latest`. The head check and registry write are not atomic; the job reports a
-failure if it sees the branch move during promotion. Set `promote-latest: false` for release-only tags. The legacy workflows
-remain available for callers that require separate scan, registry, manifest,
-platform, or tag policies.
+failure if it sees the branch move during promotion. Set `promote-latest: false`
+for release-only tags. Call `actions/publish-image` directly when a separate
+workflow owns specialized scan, registry, manifest, platform, or tag policies.
 
 ### Specialized release workflows
-
-Rust services call `rust-docker-publish.yml` with the untagged `image` repository
-and `signing-key` / `signing-password` secrets. It owns checkout, GHCR login,
-Docker build, signing, verification and promotion of the verified digest to
-`latest` while the commit is the current default branch head. CI images use
-`sha-<caller commit>` tags. Set `release-tag` to check out `refs/tags/<tag>` and
-require the root Cargo package version to match before building the release image.
-Tag builds use the same current-head policy for image `latest`; GitHub Release
-latest selection is separate.
-The `image` output gives subsequent release jobs the full published image tag.
-Callers retain triggers, test gates and publication concurrency, and grant
-`contents: read` and `packages: write` to the calling job.
 
 Container callers retain their vulnerability scan, triggers and publication
 concurrency. Pass the `image` tag, existing
