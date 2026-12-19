@@ -87,7 +87,7 @@ jobs:
       # cross supplies the C compiler and cmake needed by musl TLS dependencies.
       - name: Install cross
         if: matrix.builder == 'cross'
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cross
 
@@ -100,7 +100,7 @@ jobs:
 
       - name: Package binary and checksum
         id: package
-        uses: 0xmichalis/repo-tooling/actions/package-rust-binary@f63c7362ae240ba273adb11b32d114dff2de7f10
+        uses: 0xmichalis/repo-tooling/actions/package-rust-binary@205f3650d4ec8169a193a2b7278c02048cea6f9e
         with:
           binary: ${{ inputs.binary }}
           tag: ${{ inputs.tag }}
@@ -132,7 +132,7 @@ jobs:
           merge-multiple: true
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ inputs.tag }}
           draft: false

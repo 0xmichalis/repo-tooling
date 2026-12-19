@@ -238,7 +238,7 @@ jobs:
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       - name: Push and sign without rebuilding
         id: sign
-        uses: 0xmichalis/repo-tooling/actions/publish-image@b21fc7dba0100ecf0364e4ed21611e8b96bb0d8c
+        uses: 0xmichalis/repo-tooling/actions/publish-image@205f3650d4ec8169a193a2b7278c02048cea6f9e
         with:
           image: ${{ needs.build.outputs.image }}
           signing-key: ${{ secrets.signing-key }}

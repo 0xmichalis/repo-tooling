@@ -30,7 +30,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      - uses: 0xmichalis/repo-tooling/actions/rust-audit@f63c7362ae240ba273adb11b32d114dff2de7f10
+      - uses: 0xmichalis/repo-tooling/actions/rust-audit@205f3650d4ec8169a193a2b7278c02048cea6f9e
         with:
           working-directory: ${{ inputs.working-directory }}
           deny-config: ${{ inputs.deny-config }}
