@@ -227,4 +227,4 @@ Publish a version tag only after checks and representative caller runs pass.
 Tags identify releases; consumers pin their commit SHAs. Breaking changes to
 inputs, permissions or expected scripts require a new major release.
 
-Licensed under [MIT](LICENSE).
+Licensed under [MITNC-1.0](LICENSE). Third-party code and notices remain under their original terms.
