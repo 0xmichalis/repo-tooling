@@ -9,5 +9,8 @@
     "typecheck": "node check.cjs typecheck",
     "test:ci": "node check.cjs test",
     "build": "node -e 'process.exit(1)'"
+  },
+  "dependencies": {
+    "is-number": "7.0.0"
   }
 }

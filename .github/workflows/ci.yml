@@ -143,6 +143,43 @@ jobs:
           pnpm --version
           test ! -e node_modules
 
+  pnpm-lockfile-check:
+    name: Save pnpm's lockfile check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./actions/setup-node
+        with:
+          node-version: "22"
+          working-directory: tests/fixtures/custom-pnpm
+
+  pnpm-lockfile-check-reuse:
+    name: Reuse pnpm's lockfile check
+    needs: pnpm-lockfile-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Record when this job started
+        run: date -u +%FT%TZ > "$RUNNER_TEMP/started"
+
+      - uses: ./actions/setup-node
+        with:
+          node-version: "22"
+          working-directory: tests/fixtures/custom-pnpm
+
+      - name: Require a check made before this job
+        run: |
+          started=$(cat "$RUNNER_TEMP/started")
+          verified=$(head -n 1 ~/.cache/pnpm/lockfile-verified.jsonl | jq -er .verifiedAt)
+          echo "Lockfile checked at $verified; job started at $started"
+          [[ "$verified" < "$started" ]]
+
   frozen-lockfile:
     name: Reject stale pnpm lockfiles
     runs-on: ubuntu-latest
