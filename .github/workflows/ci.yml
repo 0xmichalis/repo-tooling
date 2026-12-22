@@ -166,7 +166,7 @@ jobs:
           persist-credentials: false
 
       - name: Record when this job started
-        run: date -u +%FT%TZ > "$RUNNER_TEMP/started"
+        run: date -u +%FT%T.%3NZ > "$RUNNER_TEMP/started"
 
       - uses: ./actions/setup-node
         with:
@@ -176,7 +176,8 @@ jobs:
       - name: Require a check made before this job
         run: |
           started=$(cat "$RUNNER_TEMP/started")
-          verified=$(head -n 1 ~/.cache/pnpm/lockfile-verified.jsonl | jq -er .verifiedAt)
+          # pnpm appends a record per install; a reused check keeps its old time.
+          verified=$(tail -n 1 ~/.cache/pnpm/lockfile-verified.jsonl | jq -er .verifiedAt)
           echo "Lockfile checked at $verified; job started at $started"
           [[ "$verified" < "$started" ]]
 
