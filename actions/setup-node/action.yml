@@ -69,7 +69,12 @@ runs:
       if: inputs.install-dependencies == 'true' && inputs.package-manager == 'pnpm'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
-        path: ${{ steps.pnpm-store.outputs.path }}
+        # pnpm 11 checks every lockfile entry against the registry before it
+        # installs. This record lets later jobs skip that for the same lockfile;
+        # pnpm checks again if the lockfile changes or its policy gets stricter.
+        path: |
+          ${{ steps.pnpm-store.outputs.path }}
+          ~/.cache/pnpm/lockfile-verified.jsonl
         key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}/pnpm-lock.yaml', inputs.working-directory)) }}
 
     - name: Install locked dependencies
